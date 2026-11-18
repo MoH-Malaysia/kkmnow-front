@@ -29,6 +29,7 @@ const COVID19: Page = ({
         keywords={""}
       />
       <COVID19Dashboard
+        key={params.state}
         params={params}
         last_updated={last_updated}
         pending={pending}

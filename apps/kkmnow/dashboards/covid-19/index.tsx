@@ -2,6 +2,7 @@ import { routes } from "@lib/routes";
 import {
   AgencyBadge,
   Container,
+  Dropdown,
   Hero,
   Section,
   Slider,
@@ -13,74 +14,60 @@ import { numFormat, toDate } from "datagovmy-ui/helpers";
 import { useData, useTranslation } from "datagovmy-ui/hooks";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { FunctionComponent, ReactNode } from "react";
+import { FunctionComponent, ReactNode, useMemo } from "react";
 
 /**
- * COVID-19 Dashboard: cases and vaccinations, the two streams still collected.
- * Everything else the old COVID-19 and vaccination dashboards showed is archived (see ARCHIVED).
+ * COVID-19 Dashboard: cases and vaccinations, the two streams still collected, for Malaysia, a
+ * state (the page) or a district (the picker). Everything else is archived (see the footnote).
  */
 
 const Timeseries = dynamic(() => import("datagovmy-ui/charts/timeseries"), { ssr: false });
+const Choropleth = dynamic(() => import("datagovmy-ui/charts/choropleth"), { ssr: false });
 
 const CASES_COLOR = "#DC2626";
 const VAX_COLOR = "#2563EB";
 const COVERAGE = ["partial", "full", "booster", "booster2"] as const;
-/** Indicators that are no longer collected, with the last day of data. */
-const ARCHIVED = [
-  { key: "deaths", until: "2025-05-31" },
-  { key: "tests", until: "2025-05-31" },
-  { key: "hospital", until: "2025-05-31" },
-  { key: "clusters", until: "2025-04-30" },
-  { key: "vax_type", until: "2025-01-31" },
-  { key: "vax_brand", until: "2025-02-22" },
-  { key: "pkrc", until: "2022-12-01" },
-] as const;
 const ARCHIVE_URL = "https://github.com/MoH-Malaysia/covid19-public";
+/** The map spells one district differently from the data. */
+const MAP_NAME: Record<string, string> = { "Larut Dan Matang": "Larut dan Matang" };
 
 type DayValue = { date: string; value: number | null };
-/** perc is null for a state: doses are counted where they were given, not where people live */
+type Range = { from: string; to: string };
+/** perc is null below national level: doses are counted where they were given, not where people live */
 type Dose = { total: number; perc: number | null };
+type AreaSeries = { x: number[]; gaps?: Range[]; series: Record<string, (number | null)[]> };
+type Area = { key?: string; name: string; state?: string | null; code: string | null };
+type CaseArea = Area & { w1: number; w4: number; rate: number | null; total?: number };
+type VaxArea = Area & { cumul: number; d28: number; since_switch: number; cov: number[] };
+type Level = "state" | "district";
 
 export interface COVID19Props {
   last_updated: string;
   params: { state: string };
-  /** source files the build is still waiting for; the page then shows the public series only */
+  /** source files the build could not load; the page then stops at the published series */
   pending: string[];
   cases: {
     data_as_of: string;
     official_until: string;
-    pending: boolean;
     timeseries: { x: number[]; cases: (number | null)[]; line: (number | null)[] };
-    gaps: { from: string; to: string }[];
+    gaps: Range[];
     stats: { latest: DayValue; d7: number; d28: number; days_28: number; total: number };
-    areas:
-      | {
-          level: "state";
-          rows: { name: string; code: string; d7: number; d28: number; rate28: number }[];
-        }
-      | {
-          level: "district";
-          week: { from: string; to: string };
-          since: string;
-          rows: { name: string; w1: number; w4: number; total: number }[];
-        };
+    areas: {
+      week: Range;
+      four_weeks: Range;
+      since: string;
+      states?: CaseArea[];
+      districts: CaseArea[];
+      weekly: AreaSeries;
+    };
   };
   vax: {
     data_as_of: string;
     switch_date: string;
-    pending: boolean;
     timeseries: { x: number[]; daily: number[]; line: (number | null)[]; cumul: number[] };
     stats: { total: number; since_switch: number; d28: number; latest: DayValue };
     coverage: { as_of: string; population: number } & Record<(typeof COVERAGE)[number], Dose>;
-    areas:
-      | {
-          level: "state";
-          rows: { name: string; code: string; cumul: number; d28: number; since_switch: number }[];
-        }
-      | {
-          level: "district";
-          rows: { name: string; cumul: number; d28: number; since_switch: number }[];
-        };
+    areas: { states?: VaxArea[]; districts: VaxArea[]; monthly: AreaSeries };
   };
 }
 
@@ -104,12 +91,12 @@ const Segmented: FunctionComponent<{
   value: string;
   onChange: (v: string) => void;
 }> = ({ options, value, onChange }) => (
-  <div className="border-outline dark:border-washed-dark inline-flex rounded-full border p-0.5 text-sm">
+  <div className="border-outline dark:border-washed-dark inline-flex shrink-0 rounded-full border p-0.5 text-sm">
     {options.map(o => (
       <button
         key={o.value}
         onClick={() => onChange(o.value)}
-        className={`rounded-full px-3 py-1 transition ${
+        className={`whitespace-nowrap rounded-full px-3 py-1 transition ${
           o.value === value
             ? "bg-black text-white dark:bg-white dark:text-black"
             : "text-dim hover:text-black dark:hover:text-white"
@@ -121,22 +108,34 @@ const Segmented: FunctionComponent<{
   </div>
 );
 
-/** Ranked rows with a bar for the first number column. */
+type RankedRow = {
+  key: string;
+  name: ReactNode;
+  sub?: string | null;
+  values: (number | string)[];
+  active?: boolean;
+  onClick?: () => void;
+};
+
+/** Ranked rows with a bar for the first number column. A row with onClick selects that area. */
 const Ranked: FunctionComponent<{
   head: string[];
-  rows: { name: ReactNode; key: string; values: (number | string)[] }[];
+  rows: RankedRow[];
   color: string;
-}> = ({ head, rows, color }) => {
+  scroll?: boolean;
+}> = ({ head, rows, color, scroll }) => {
   const max = Math.max(...rows.map(r => Number(r.values[0]) || 0), 1);
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[480px] text-sm">
-        <thead>
-          <tr className="text-dim border-outline dark:border-washed-dark border-b text-left text-xs">
+    <div className={`overflow-x-auto ${scroll ? "max-h-[520px] overflow-y-auto" : ""}`}>
+      <table className="w-full min-w-[440px] text-sm">
+        <thead className="dark:bg-black sticky top-0 z-10 bg-white">
+          <tr className="text-dim text-left text-xs">
             {head.map((h, i) => (
               <th
                 key={h}
-                className={`py-2 font-medium ${i > 0 ? "pl-4 text-right" : ""} ${i === 1 ? "w-2/5" : ""}`}
+                className={`border-outline dark:border-washed-dark border-b py-2 font-medium ${
+                  i > 0 ? "pl-4 text-right" : ""
+                } ${i === 1 ? "w-2/5" : ""}`}
               >
                 {h}
               </th>
@@ -145,10 +144,19 @@ const Ranked: FunctionComponent<{
         </thead>
         <tbody>
           {rows.map(r => (
-            <tr key={r.key} className="border-outline/60 dark:border-washed-dark/60 border-b">
-              <td className="py-2 font-medium">{r.name}</td>
+            <tr
+              key={r.key}
+              onClick={r.onClick}
+              className={`border-outline/60 dark:border-washed-dark/60 border-b ${
+                r.onClick ? "hover:bg-washed dark:hover:bg-washed-dark cursor-pointer" : ""
+              } ${r.active ? "bg-washed dark:bg-washed-dark" : ""}`}
+            >
+              <td className="py-2 pl-1 font-medium">
+                {r.name}
+                {r.sub && <span className="text-dim ml-1.5 text-xs font-normal">{r.sub}</span>}
+              </td>
               {r.values.map((v, i) => (
-                <td key={i} className="py-2 pl-4 text-right tabular-nums">
+                <td key={i} className="py-2 pl-4 pr-1 text-right tabular-nums">
                   {i === 0 ? (
                     <div className="flex items-center justify-end gap-3">
                       <div className="bg-washed dark:bg-washed-dark hidden h-2 flex-1 overflow-hidden rounded-full sm:block">
@@ -187,28 +195,125 @@ const COVID19Dashboard: FunctionComponent<COVID19Props> = ({
   vax,
 }) => {
   const { t, i18n } = useTranslation(["dashboard-covid", "common"]);
-  const state = CountryAndStates[params.state];
+  const national = params.state === "mys";
   const day = (d: string) => toDate(d, "d MMM yyyy", i18n.language);
+  const range = (r: Range) => `${toDate(r.from, "d MMM", i18n.language)} – ${day(r.to)}`;
   const n = (v: number | null | undefined) =>
     v === null || v === undefined ? "–" : numFormat(v, "standard");
-  const last = (xs: number[]) => xs.length - 1;
+  const rate = (v: number | null) => (v === null ? "–" : v.toFixed(1));
+  const last = (xs: number[]) => Math.max(0, xs.length - 1);
   const since = (xs: number[], days: number) => Math.max(0, xs.length - 1 - days);
 
   const { data, setData } = useData({
+    district: null,
+    cases_level: "state",
+    vax_level: "state",
     cases_minmax: [since(cases.timeseries.x, 730), last(cases.timeseries.x)],
+    cases_weekly_minmax: [0, last(cases.areas.weekly.x)],
     vax_minmax: [0, last(vax.timeseries.x)],
+    vax_monthly_minmax: [0, last(vax.areas.monthly.x)],
     vax_view: "daily",
   });
-  const [c0, c1] = data.cases_minmax;
-  const [v0, v1] = data.vax_minmax;
   const cumulative = data.vax_view === "cumul";
-  const national = params.state === "mys";
-  const coverageMax = Math.max(...COVERAGE.map(k => vax.coverage[k].total), 1);
-  const stateLink = (code: string, name: string) => (
-    <Link href={`${routes.COVID_19}/${code}`} className="hover:underline">
-      {name}
+
+  // The district in view, if one is picked. Both sections follow it.
+  const cDistrict = cases.areas.districts.find(d => d.key === data.district);
+  const vDistrict = vax.areas.districts.find(d => d.key === data.district);
+  const label = (d: Area) => (d.code === null ? t("unknown") : d.name);
+  const withState = (d: Area) =>
+    national && d.state && d.state !== d.name ? `${d.name}, ${d.state}` : label(d);
+  const picked = cDistrict ?? vDistrict;
+  const area = picked ? withState(picked) : CountryAndStates[params.state];
+
+  const districtOptions = useMemo(
+    () =>
+      cases.areas.districts
+        .filter(d => d.code !== null && d.key)
+        .map(d => ({ label: withState(d), value: d.key as string }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    [cases.areas.districts, national]
+  );
+  const pick = (key: string | null, anchor?: string) => {
+    setData("district", key);
+    if (anchor) document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth" });
+  };
+  const districtPicker = districtOptions.length > 1 && (
+    <Dropdown
+      anchor="right"
+      width="w-full md:w-64"
+      placeholder={t("all_districts")}
+      options={districtOptions}
+      selected={districtOptions.find(o => o.value === data.district)}
+      onChange={(o?: { value: string }) => pick(o ? o.value : null)}
+      enableSearch
+      enableClear
+    />
+  );
+
+  // Charts: the area's daily series, or the picked district's weekly cases / monthly doses.
+  const [c0, c1] = data.cases_minmax;
+  const [w0, w1] = data.cases_weekly_minmax;
+  const [v0, v1] = data.vax_minmax;
+  const [m0, m1] = data.vax_monthly_minmax;
+  const weekly = cDistrict?.key ? cases.areas.weekly.series[cDistrict.key] : undefined;
+  const gaps = weekly ? cases.areas.weekly.gaps ?? [] : cases.gaps;
+  const monthly = vDistrict?.key ? vax.areas.monthly.series[vDistrict.key] : undefined;
+  const monthlyCumul = useMemo(() => {
+    let sum = 0;
+    return (monthly ?? []).map(v => (sum += v ?? 0));
+  }, [monthly]);
+
+  // Breakdown tables: states only exist on the Malaysia page.
+  const casesLevel: Level = national ? data.cases_level : "district";
+  const vaxLevel: Level = national ? data.vax_level : "district";
+  const levels = [
+    { label: t("by_state"), value: "state" },
+    { label: t("by_district"), value: "district" },
+  ];
+  const stateLink = (r: Area) => (
+    <Link href={`${routes.COVID_19}/${r.code}`} className="hover:underline">
+      {r.name}
     </Link>
   );
+  const caseRows: RankedRow[] =
+    casesLevel === "state"
+      ? (cases.areas.states ?? []).map(r => ({
+          key: r.code as string,
+          name: stateLink(r),
+          values: [r.w4, r.w1, rate(r.rate)],
+        }))
+      : cases.areas.districts.map(r => ({
+          key: r.key as string,
+          name: label(r),
+          sub: national && r.state !== r.name ? r.state : null,
+          values: national ? [r.w4, r.w1, rate(r.rate)] : [r.w4, r.w1, rate(r.rate), r.total ?? 0],
+          active: r.key === data.district,
+          onClick: r.code ? () => pick(r.key as string, "covid-cases") : undefined,
+        }));
+  const vaxRows: RankedRow[] =
+    vaxLevel === "state"
+      ? (vax.areas.states ?? []).map(r => ({
+          key: r.code as string,
+          name: stateLink(r),
+          values: [r.cumul, r.since_switch, r.d28],
+        }))
+      : vax.areas.districts.map(r => ({
+          key: r.key as string,
+          name: label(r),
+          sub: national && r.state !== r.name ? r.state : null,
+          values: [r.cumul, r.since_switch, r.d28],
+          active: r.key === data.district,
+          onClick: r.code ? () => pick(r.key as string, "covid-vax") : undefined,
+        }));
+  const mapRows = (
+    casesLevel === "state" ? cases.areas.states ?? [] : cases.areas.districts
+  ).filter(r => r.code !== null);
+
+  // Coverage by dose: a share of the population for Malaysia, counts below that.
+  const coverage: Dose[] = COVERAGE.map((k, i) =>
+    vDistrict ? { total: vDistrict.cov[i], perc: null } : vax.coverage[k]
+  );
+  const coverageMax = Math.max(...coverage.map(c => c.total), 1);
 
   return (
     <>
@@ -230,304 +335,404 @@ const COVID19Dashboard: FunctionComponent<COVID19Props> = ({
         )}
 
         {/* Cases */}
-        <Section
-          title={t("cases_header", { state })}
-          description={t("cases_desc")}
-          date={`${cases.data_as_of} 23:59`}
-        >
-          <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <Stat
-              label={t("cases_latest")}
-              value={n(cases.stats.latest.value)}
-              sub={day(cases.stats.latest.date)}
-              color={CASES_COLOR}
-            />
-            <Stat
-              label={t("cases_d7")}
-              value={n(cases.stats.d7)}
-              sub={t("ending", { date: day(cases.data_as_of) })}
-            />
-            <Stat
-              label={t("cases_d28")}
-              value={n(cases.stats.d28)}
-              sub={
-                cases.stats.days_28 < 28
-                  ? t("days_reported", { count: cases.stats.days_28 })
-                  : undefined
-              }
-            />
-          </div>
-
-          <SliderProvider>
-            {play => (
-              <>
-                <Timeseries
-                  id="covid-cases"
-                  className="h-[350px]"
-                  title={t("cases_chart")}
-                  enableAnimation={!play}
-                  data={{
-                    labels: cases.timeseries.x.slice(c0, c1 + 1),
-                    datasets: [
-                      {
-                        type: "line",
-                        label: t("avg_7d"),
-                        data: cases.timeseries.line.slice(c0, c1 + 1),
-                        borderColor: CASES_COLOR,
-                        borderWidth: 1.5,
-                      },
-                      {
-                        type: "bar",
-                        label: t("cases_daily"),
-                        data: cases.timeseries.cases.slice(c0, c1 + 1),
-                        backgroundColor: `${CASES_COLOR}40`,
-                      },
-                    ],
-                  }}
-                />
-                <Slider
-                  type="range"
-                  period="day"
-                  value={data.cases_minmax}
-                  data={cases.timeseries.x}
-                  onChange={(e: any) => setData("cases_minmax", e)}
-                />
-              </>
-            )}
-          </SliderProvider>
-          <p className="text-dim mt-6 text-xs">
-            {t("cases_source", { date: day(cases.official_until) })}
-            {cases.gaps.length > 0 &&
-              ` ${t("cases_gaps", { gaps: cases.gaps.map(g => `${day(g.from)} – ${day(g.to)}`).join("; ") })}`}
-          </p>
-
-          <div className="mt-10">
-            {cases.areas.level === "state" ? (
-              <>
-                <p className="mb-3 text-sm font-medium">
-                  {t("cases_by_state", { date: day(cases.data_as_of) })}
-                </p>
-                <Ranked
+        <div id="covid-cases" className="scroll-mt-20">
+          <Section
+            title={t("cases_header", { area })}
+            description={t(cDistrict ? "cases_desc_district" : "cases_desc", {
+              since: day(cases.areas.since),
+            })}
+            date={`${cases.data_as_of} 23:59`}
+            menu={districtPicker}
+          >
+            {cDistrict ? (
+              <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-4">
+                <Stat
+                  label={t("last_week")}
+                  value={n(cDistrict.w1)}
+                  sub={range(cases.areas.week)}
                   color={CASES_COLOR}
-                  head={[t("state"), t("last_28d"), t("last_7d"), t("per_100k")]}
-                  rows={cases.areas.rows.map(r => ({
-                    key: r.code,
-                    name: stateLink(r.code, r.name),
-                    values: [r.d28, r.d7, r.rate28.toFixed(1)],
-                  }))}
                 />
-              </>
-            ) : cases.areas.rows.length > 0 ? (
-              <>
-                <p className="mb-1 text-sm font-medium">{t("cases_by_district")}</p>
-                <p className="text-dim mb-3 text-xs">
-                  {t("cases_by_district_note", {
-                    from: day(cases.areas.week.from),
-                    to: day(cases.areas.week.to),
-                    since: day(cases.areas.since),
-                  })}
-                </p>
-                <Ranked
-                  color={CASES_COLOR}
-                  head={[t("district"), t("last_4w"), t("last_week"), t("since_2024")]}
-                  rows={cases.areas.rows.map(r => ({
-                    key: r.name,
-                    name: r.name === "Unknown" ? t("unknown") : r.name,
-                    values: [r.w4, r.w1, r.total],
-                  }))}
+                <Stat
+                  label={t("last_4w")}
+                  value={n(cDistrict.w4)}
+                  sub={range(cases.areas.four_weeks)}
                 />
-              </>
+                <Stat label={t("per_100k")} value={rate(cDistrict.rate)} sub={t("last_4w")} />
+                <Stat
+                  label={t("since", { date: day(cases.areas.since) })}
+                  value={n(cDistrict.total)}
+                />
+              </div>
             ) : (
-              <p className="text-dim text-sm">{t("district_pending")}</p>
+              <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-4">
+                <Stat
+                  label={t("cases_latest")}
+                  value={n(cases.stats.latest.value)}
+                  sub={day(cases.stats.latest.date)}
+                  color={CASES_COLOR}
+                />
+                <Stat label={t("last_7d")} value={n(cases.stats.d7)} />
+                <Stat
+                  label={t("last_28d")}
+                  value={n(cases.stats.d28)}
+                  sub={
+                    cases.stats.days_28 < 28
+                      ? t("days_reported", { count: cases.stats.days_28 })
+                      : undefined
+                  }
+                />
+                <Stat label={t("cases_total")} value={n(cases.stats.total)} />
+              </div>
             )}
-          </div>
-        </Section>
 
-        {/* Vaccination */}
-        <Section
-          title={t("vax_header", { state })}
-          description={t("vax_desc", { date: day(vax.switch_date) })}
-          date={`${vax.data_as_of} 23:59`}
-          menu={
-            <Segmented
-              options={[
-                { label: t("view_daily"), value: "daily" },
-                { label: t("view_cumul"), value: "cumul" },
-              ]}
-              value={data.vax_view}
-              onChange={v => setData("vax_view", v)}
-            />
-          }
-        >
-          <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <Stat label={t("vax_total")} value={n(vax.stats.total)} color={VAX_COLOR} />
-            <Stat
-              label={t("vax_since", { date: day(vax.switch_date) })}
-              value={n(vax.stats.since_switch)}
-            />
-            <Stat
-              label={t("vax_d28")}
-              value={n(vax.stats.d28)}
-              sub={t("ending", { date: day(vax.data_as_of) })}
-            />
-          </div>
-
-          <SliderProvider>
-            {play => (
-              <>
-                <Timeseries
-                  key={data.vax_view}
-                  id="covid-vax"
-                  className="h-[350px]"
-                  title={t(cumulative ? "vax_chart_cumul" : "vax_chart_daily")}
-                  enableAnimation={!play}
-                  data={{
-                    labels: vax.timeseries.x.slice(v0, v1 + 1),
-                    datasets: cumulative
-                      ? [
+            <SliderProvider>
+              {play =>
+                weekly ? (
+                  <>
+                    <Timeseries
+                      key={cDistrict?.key}
+                      id="covid-cases-weekly"
+                      className="h-[350px]"
+                      title={t("cases_chart_weekly")}
+                      enableAnimation={!play}
+                      tooltipFormat="dd MMM yyyy"
+                      data={{
+                        labels: cases.areas.weekly.x.slice(w0, w1 + 1),
+                        datasets: [
                           {
-                            type: "line",
-                            label: t("vax_cumul"),
-                            data: vax.timeseries.cumul.slice(v0, v1 + 1),
-                            borderColor: VAX_COLOR,
-                            backgroundColor: `${VAX_COLOR}1A`,
-                            borderWidth: 1.5,
-                            fill: true,
+                            type: "bar",
+                            label: t("cases_week"),
+                            data: weekly.slice(w0, w1 + 1),
+                            backgroundColor: `${CASES_COLOR}B3`,
                           },
-                        ]
-                      : [
+                        ],
+                      }}
+                    />
+                    <Slider
+                      type="range"
+                      period="day"
+                      value={data.cases_weekly_minmax}
+                      data={cases.areas.weekly.x}
+                      onChange={(e: any) => setData("cases_weekly_minmax", e)}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <Timeseries
+                      id="covid-cases"
+                      className="h-[350px]"
+                      title={t("cases_chart")}
+                      enableAnimation={!play}
+                      data={{
+                        labels: cases.timeseries.x.slice(c0, c1 + 1),
+                        datasets: [
                           {
                             type: "line",
                             label: t("avg_7d"),
-                            data: vax.timeseries.line.slice(v0, v1 + 1),
-                            borderColor: VAX_COLOR,
+                            data: cases.timeseries.line.slice(c0, c1 + 1),
+                            borderColor: CASES_COLOR,
                             borderWidth: 1.5,
                           },
                           {
                             type: "bar",
-                            label: t("vax_daily"),
-                            data: vax.timeseries.daily.slice(v0, v1 + 1),
-                            backgroundColor: `${VAX_COLOR}40`,
+                            label: t("cases_daily"),
+                            data: cases.timeseries.cases.slice(c0, c1 + 1),
+                            backgroundColor: `${CASES_COLOR}40`,
                           },
                         ],
-                  }}
-                />
-                <Slider
-                  type="range"
-                  period="day"
-                  value={data.vax_minmax}
-                  data={vax.timeseries.x}
-                  onChange={(e: any) => setData("vax_minmax", e)}
-                />
-              </>
+                      }}
+                    />
+                    <Slider
+                      type="range"
+                      period="day"
+                      value={data.cases_minmax}
+                      data={cases.timeseries.x}
+                      onChange={(e: any) => setData("cases_minmax", e)}
+                    />
+                  </>
+                )
+              }
+            </SliderProvider>
+            {gaps.length > 0 && (
+              <p className="text-dim mt-6 text-xs">
+                {t("cases_gaps", { gaps: gaps.map(g => range(g)).join("; ") })}
+              </p>
             )}
-          </SliderProvider>
 
-          <div className="mt-10 grid grid-cols-1 gap-10 lg:grid-cols-2">
-            <div>
-              <p className="mb-1 text-sm font-medium">
-                {t(national ? "coverage_title" : "coverage_title_state", { state })}
-              </p>
-              <p className="text-dim mb-4 text-xs">
-                {t(national ? "coverage_note" : "coverage_note_state", {
-                  date: day(vax.coverage.as_of),
-                })}
-              </p>
-              <div className="space-y-4">
-                {COVERAGE.map(k => {
-                  const { total, perc } = vax.coverage[k];
-                  return (
-                    <div key={k}>
-                      <div className="mb-1 flex items-baseline justify-between text-sm">
-                        <span>{t(`dose.${k}`)}</span>
-                        <span className="tabular-nums">
-                          {perc !== null && (
-                            <span className="font-semibold">{perc.toFixed(1)}% · </span>
-                          )}
-                          <span className={perc === null ? "font-semibold" : "text-dim"}>
-                            {n(total)}
-                          </span>
-                        </span>
-                      </div>
-                      <div className="bg-washed dark:bg-washed-dark h-2.5 w-full overflow-hidden rounded-full">
-                        <div
-                          className="h-full rounded-full"
-                          style={{
-                            width: `${perc !== null ? Math.min(100, perc) : (100 * total) / coverageMax}%`,
-                            backgroundColor: VAX_COLOR,
-                          }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
+            {/* Where the cases are */}
+            <div className="mt-10">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="font-medium">
+                    {t(casesLevel === "state" ? "cases_by_state" : "cases_by_district")}
+                  </p>
+                  <p className="text-dim text-xs">
+                    {t("four_weeks", { range: range(cases.areas.four_weeks) })}
+                    {casesLevel === "district" && ` ${t("pick_hint")}`}
+                  </p>
+                </div>
+                {national && (
+                  <Segmented
+                    options={levels}
+                    value={data.cases_level}
+                    onChange={v => setData("cases_level", v)}
+                  />
+                )}
+              </div>
+              <div className={national ? "grid grid-cols-1 gap-8 lg:grid-cols-2" : ""}>
+                <Ranked
+                  color={CASES_COLOR}
+                  scroll={national && casesLevel === "district"}
+                  head={[
+                    t(casesLevel),
+                    t("last_4w"),
+                    t("last_week"),
+                    t("per_100k"),
+                    ...(national ? [] : [t("since", { date: day(cases.areas.since) })]),
+                  ]}
+                  rows={caseRows}
+                />
+                {national && (
+                  <div>
+                    <Choropleth
+                      key={casesLevel}
+                      type={casesLevel}
+                      color="reds"
+                      className="h-[360px] w-full lg:h-[480px]"
+                      precision={1}
+                      data={{
+                        labels: mapRows.map(r => MAP_NAME[r.name] ?? r.name),
+                        values: mapRows.map(r => r.rate as number),
+                      }}
+                    />
+                    <p className="text-dim text-center text-xs">{t("map_caption")}</p>
+                  </div>
+                )}
               </div>
             </div>
-            <div>
-              <p className="mb-3 text-sm font-medium">
-                {t(vax.areas.level === "state" ? "vax_by_state" : "vax_by_district")}
-              </p>
-              {vax.areas.level === "state" ? (
-                <Ranked
-                  color={VAX_COLOR}
-                  head={[
-                    t("state"),
-                    t("vax_cumul"),
-                    t("since_switch_col", { date: day(vax.switch_date) }),
-                    t("last_28d"),
-                  ]}
-                  rows={vax.areas.rows.map(r => ({
-                    key: r.code,
-                    name: stateLink(r.code, r.name),
-                    values: [r.cumul, r.since_switch, r.d28],
-                  }))}
-                />
-              ) : (
-                <Ranked
-                  color={VAX_COLOR}
-                  head={[
-                    t("district"),
-                    t("vax_cumul"),
-                    t("since_switch_col", { date: day(vax.switch_date) }),
-                    t("last_28d"),
-                  ]}
-                  rows={vax.areas.rows.map(r => ({
-                    key: r.name,
-                    name: r.name === "Unknown" ? t("unknown") : r.name,
-                    values: [r.cumul, r.since_switch, r.d28],
-                  }))}
-                />
-              )}
-            </div>
-          </div>
-        </Section>
+          </Section>
+        </div>
 
-        {/* What is no longer collected */}
-        <Section title={t("archive_header")} description={t("archive_desc")}>
-          <ul className="grid grid-cols-1 gap-x-10 gap-y-2 text-sm md:grid-cols-2">
-            {ARCHIVED.map(a => (
-              <li
-                key={a.key}
-                className="border-outline/60 dark:border-washed-dark/60 flex justify-between border-b py-2"
-              >
-                <span>{t(`archived.${a.key}`)}</span>
-                <span className="text-dim tabular-nums">
-                  {t("final_data", { date: day(a.until) })}
-                </span>
-              </li>
-            ))}
-          </ul>
-          <p className="mt-4 text-sm">
-            <a
-              href={ARCHIVE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-primary hover:underline"
-            >
-              {t("archive_link")}
-            </a>
-          </p>
-        </Section>
+        {/* Vaccination */}
+        <div id="covid-vax" className="scroll-mt-20">
+          <Section
+            title={t("vax_header", { area })}
+            description={t("vax_desc", { date: day(vax.switch_date) })}
+            date={`${vax.data_as_of} 23:59`}
+            menu={
+              <>
+                {districtPicker}
+                <Segmented
+                  options={[
+                    { label: t(vDistrict ? "view_monthly" : "view_daily"), value: "daily" },
+                    { label: t("view_cumul"), value: "cumul" },
+                  ]}
+                  value={data.vax_view}
+                  onChange={v => setData("vax_view", v)}
+                />
+              </>
+            }
+          >
+            <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <Stat
+                label={t("vax_total")}
+                value={n(vDistrict ? vDistrict.cumul : vax.stats.total)}
+                color={VAX_COLOR}
+              />
+              <Stat
+                label={t("vax_since", { date: day(vax.switch_date) })}
+                value={n(vDistrict ? vDistrict.since_switch : vax.stats.since_switch)}
+              />
+              <Stat
+                label={t("last_28d")}
+                value={n(vDistrict ? vDistrict.d28 : vax.stats.d28)}
+                sub={t("ending", { date: day(vax.data_as_of) })}
+              />
+            </div>
+
+            <SliderProvider>
+              {play =>
+                monthly ? (
+                  <>
+                    <Timeseries
+                      key={`${vDistrict?.key}-${data.vax_view}`}
+                      id="covid-vax-monthly"
+                      className="h-[350px]"
+                      title={t(cumulative ? "vax_chart_cumul" : "vax_chart_monthly")}
+                      enableAnimation={!play}
+                      interval="month"
+                      tooltipFormat="MMM yyyy"
+                      data={{
+                        labels: vax.areas.monthly.x.slice(m0, m1 + 1),
+                        datasets: cumulative
+                          ? [
+                              {
+                                type: "line",
+                                label: t("vax_cumul"),
+                                data: monthlyCumul.slice(m0, m1 + 1),
+                                borderColor: VAX_COLOR,
+                                backgroundColor: `${VAX_COLOR}1A`,
+                                borderWidth: 1.5,
+                                fill: true,
+                              },
+                            ]
+                          : [
+                              {
+                                type: "bar",
+                                label: t("vax_daily"),
+                                data: monthly.slice(m0, m1 + 1),
+                                backgroundColor: `${VAX_COLOR}B3`,
+                              },
+                            ],
+                      }}
+                    />
+                    <Slider
+                      type="range"
+                      period="month"
+                      value={data.vax_monthly_minmax}
+                      data={vax.areas.monthly.x}
+                      onChange={(e: any) => setData("vax_monthly_minmax", e)}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <Timeseries
+                      key={data.vax_view}
+                      id="covid-vax"
+                      className="h-[350px]"
+                      title={t(cumulative ? "vax_chart_cumul" : "vax_chart_daily")}
+                      enableAnimation={!play}
+                      data={{
+                        labels: vax.timeseries.x.slice(v0, v1 + 1),
+                        datasets: cumulative
+                          ? [
+                              {
+                                type: "line",
+                                label: t("vax_cumul"),
+                                data: vax.timeseries.cumul.slice(v0, v1 + 1),
+                                borderColor: VAX_COLOR,
+                                backgroundColor: `${VAX_COLOR}1A`,
+                                borderWidth: 1.5,
+                                fill: true,
+                              },
+                            ]
+                          : [
+                              {
+                                type: "line",
+                                label: t("avg_7d"),
+                                data: vax.timeseries.line.slice(v0, v1 + 1),
+                                borderColor: VAX_COLOR,
+                                borderWidth: 1.5,
+                              },
+                              {
+                                type: "bar",
+                                label: t("vax_daily"),
+                                data: vax.timeseries.daily.slice(v0, v1 + 1),
+                                backgroundColor: `${VAX_COLOR}40`,
+                              },
+                            ],
+                      }}
+                    />
+                    <Slider
+                      type="range"
+                      period="day"
+                      value={data.vax_minmax}
+                      data={vax.timeseries.x}
+                      onChange={(e: any) => setData("vax_minmax", e)}
+                    />
+                  </>
+                )
+              }
+            </SliderProvider>
+
+            <div className="mt-10 grid grid-cols-1 gap-10 lg:grid-cols-2">
+              <div>
+                <p className="font-medium">
+                  {t(national && !vDistrict ? "coverage_title" : "coverage_title_area", { area })}
+                </p>
+                <p className="text-dim mb-4 text-xs">
+                  {t(national && !vDistrict ? "coverage_note" : "coverage_note_area", {
+                    date: day(vax.coverage.as_of),
+                  })}
+                </p>
+                <div className="space-y-4">
+                  {COVERAGE.map((k, i) => {
+                    const { total, perc } = coverage[i];
+                    return (
+                      <div key={k}>
+                        <div className="mb-1 flex items-baseline justify-between text-sm">
+                          <span>{t(`dose.${k}`)}</span>
+                          <span className="tabular-nums">
+                            {perc !== null && (
+                              <span className="font-semibold">{perc.toFixed(1)}% · </span>
+                            )}
+                            <span className={perc === null ? "font-semibold" : "text-dim"}>
+                              {n(total)}
+                            </span>
+                          </span>
+                        </div>
+                        <div className="bg-washed dark:bg-washed-dark h-2.5 w-full overflow-hidden rounded-full">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${
+                                perc !== null ? Math.min(100, perc) : (100 * total) / coverageMax
+                              }%`,
+                              backgroundColor: VAX_COLOR,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+              <div>
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="font-medium">
+                      {t(vaxLevel === "state" ? "vax_by_state" : "vax_by_district")}
+                    </p>
+                    {vaxLevel === "district" && (
+                      <p className="text-dim text-xs">{t("pick_hint")}</p>
+                    )}
+                  </div>
+                  {national && (
+                    <Segmented
+                      options={levels}
+                      value={data.vax_level}
+                      onChange={v => setData("vax_level", v)}
+                    />
+                  )}
+                </div>
+                <Ranked
+                  color={VAX_COLOR}
+                  scroll={vaxLevel === "district"}
+                  head={[
+                    t(vaxLevel),
+                    t("vax_cumul"),
+                    t("since", { date: day(vax.switch_date) }),
+                    t("last_28d"),
+                  ]}
+                  rows={vaxRows}
+                />
+              </div>
+            </div>
+          </Section>
+        </div>
+
+        <p className="text-dim border-outline dark:border-washed-dark border-t py-6 text-sm">
+          {t("archive_note")}{" "}
+          <a
+            href={ARCHIVE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-primary dark:text-primary-dark hover:underline"
+          >
+            {t("archive_link")}
+          </a>
+          .
+        </p>
       </Container>
     </>
   );
