@@ -3,7 +3,6 @@ import i18nConfig from "../next-i18next.config";
 export const routes = {
   HOME: "/",
   COVID_19: "/dashboard/covid-19",
-  COVID_VACCINATION: "/dashboard/covid-vaccination",
   BLOOD_DONATION: "/dashboard/blood-donation",
   ORGAN_DONATION: "/dashboard/organ-donation",
   PEKA_B40: "/dashboard/peka-b40",

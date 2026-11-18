@@ -1,367 +1,214 @@
 import { routes } from "@lib/routes";
-import { BarMeterData } from "datagovmy-ui/charts/bar-meter";
 import {
   AgencyBadge,
-  Hero,
   Container,
+  Hero,
   Section,
   Slider,
-  Tabs,
-  Panel,
   StateDropdown,
 } from "datagovmy-ui/components";
-import { AKSARA_COLOR, CountryAndStates } from "datagovmy-ui/constants";
+import { CountryAndStates } from "datagovmy-ui/constants";
 import { SliderProvider } from "datagovmy-ui/contexts/slider";
-import { numFormat } from "datagovmy-ui/helpers";
-import { useData, useSlice, useTranslation } from "datagovmy-ui/hooks";
-import { DashboardPeriod, OptionType, TimeseriesOption, WithData } from "datagovmy-ui/types";
-import { DateTime } from "luxon";
+import { numFormat, toDate } from "datagovmy-ui/helpers";
+import { useData, useTranslation } from "datagovmy-ui/hooks";
 import dynamic from "next/dynamic";
-import Image from "next/image";
-import { FunctionComponent } from "react";
+import Link from "next/link";
+import { FunctionComponent, ReactNode } from "react";
 
 /**
- * COVID19 Dashboard
- * @overview Status: Live
+ * COVID-19 Dashboard: cases and vaccinations, the two streams still collected.
+ * Everything else the old COVID-19 and vaccination dashboards showed is archived (see ARCHIVED).
  */
 
-const BarMeter = dynamic(() => import("datagovmy-ui/charts/bar-meter"), { ssr: false });
 const Timeseries = dynamic(() => import("datagovmy-ui/charts/timeseries"), { ssr: false });
-const Stages = dynamic(() => import("datagovmy-ui/charts/stages"), { ssr: false });
-const Table = dynamic(() => import("datagovmy-ui/charts/table"), { ssr: false });
 
-type TableData = {
-  deaths: {
-    deaths: number;
-    deaths_100k: string;
-    deaths_trend: string;
-  };
-  cases: {
-    cases: number;
-    cases_100k: string;
-    cases_posrate: string;
-    cases_trend: string;
-  };
-  admitted: {
-    admitted: number;
-    util_hosp: string;
-    admitted_trend: string;
-  };
-  index: number;
-  state: string;
-};
+const CASES_COLOR = "#DC2626";
+const VAX_COLOR = "#2563EB";
+const COVERAGE = ["partial", "full", "booster", "booster2"] as const;
+/** Indicators that are no longer collected, with the last day of data. */
+const ARCHIVED = [
+  { key: "deaths", until: "2025-05-31" },
+  { key: "tests", until: "2025-05-31" },
+  { key: "hospital", until: "2025-05-31" },
+  { key: "clusters", until: "2025-04-30" },
+  { key: "vax_type", until: "2025-01-31" },
+  { key: "vax_brand", until: "2025-02-22" },
+  { key: "pkrc", until: "2022-12-01" },
+] as const;
+const ARCHIVE_URL = "https://github.com/MoH-Malaysia/covid19-public";
 
-interface COVID19Props {
-  params: Record<string, any>;
+type DayValue = { date: string; value: number | null };
+/** perc is null for a state: doses are counted where they were given, not where people live */
+type Dose = { total: number; perc: number | null };
+
+export interface COVID19Props {
   last_updated: string;
-  next_update: string;
-  snapshot_bar: WithData<
-    Record<"cases" | "deaths" | "util_hosp" | "util_icu" | "util_vent", Array<BarMeterData>>
-  >;
-  snapshot_graphic: WithData<{
-    cases_active: number;
-    cases_active_annot: number;
-    pkrc: number;
-    pkrc_annot: number;
-    hosp: number;
-    hosp_annot: number;
-    icu: number;
-    icu_annot: number;
-    vent: number;
-    vent_annot: number;
-    home: number;
-    home_annot: number;
-    cases_local: number;
-    cases_local_annot: number;
-    cases_import: number;
-    cases_import_annot: number;
-    cases_recovered: number;
-    cases_recovered_annot: number;
-    deaths: number;
-    deaths_annot: number;
-    deaths_bid: number;
-    deaths_bid_annot: number;
-  }>;
-  snapshot_table: WithData<Array<TableData>>;
-  timeseries: WithData<
-    Record<
-      DashboardPeriod,
-      Record<
-        | "x"
-        | "y"
-        | "admitted"
-        | "cases"
-        | "deaths_inpatient"
-        | "deaths_brought_in"
-        | "deaths_tooltip"
-        | "icu"
-        | "tests_pcr"
-        | "tests_rtk"
-        | "tests_tooltip"
-        | "vent",
-        Array<number>
-      >
-    >
-  >;
-  statistics: WithData<
-    Record<
-      "admitted" | "cases" | "deaths" | "icu" | "tests" | "vent",
-      Record<"annot1" | "annot2", number>
-    >
-  >;
+  params: { state: string };
+  /** source files the build is still waiting for; the page then shows the public series only */
+  pending: string[];
+  cases: {
+    data_as_of: string;
+    official_until: string;
+    pending: boolean;
+    timeseries: { x: number[]; cases: (number | null)[]; line: (number | null)[] };
+    gaps: { from: string; to: string }[];
+    stats: { latest: DayValue; d7: number; d28: number; days_28: number; total: number };
+    areas:
+      | {
+          level: "state";
+          rows: { name: string; code: string; d7: number; d28: number; rate28: number }[];
+        }
+      | {
+          level: "district";
+          week: { from: string; to: string };
+          since: string;
+          rows: { name: string; w1: number; w4: number; total: number }[];
+        };
+  };
+  vax: {
+    data_as_of: string;
+    switch_date: string;
+    pending: boolean;
+    timeseries: { x: number[]; daily: number[]; line: (number | null)[]; cumul: number[] };
+    stats: { total: number; since_switch: number; d28: number; latest: DayValue };
+    coverage: { as_of: string; population: number } & Record<(typeof COVERAGE)[number], Dose>;
+    areas:
+      | {
+          level: "state";
+          rows: { name: string; code: string; cumul: number; d28: number; since_switch: number }[];
+        }
+      | {
+          level: "district";
+          rows: { name: string; cumul: number; d28: number; since_switch: number }[];
+        };
+  };
 }
 
-const COVID19: FunctionComponent<COVID19Props> = ({
-  params,
-  last_updated,
-  next_update,
-  snapshot_bar,
-  snapshot_graphic,
-  snapshot_table,
-  timeseries,
-  statistics,
-}) => {
-  const currentState = params.state;
-  const { t } = useTranslation(["dashboard-covid-19", "common"]);
+const Stat: FunctionComponent<{
+  label: string;
+  value: ReactNode;
+  sub?: ReactNode;
+  color?: string;
+}> = ({ label, value, sub, color }) => (
+  <div className="border-outline dark:border-washed-dark rounded-xl border p-4">
+    <p className="text-dim text-sm">{label}</p>
+    <p className="mt-1 text-2xl font-bold tabular-nums" style={{ color }}>
+      {value}
+    </p>
+    {sub && <p className="text-dim mt-0.5 text-xs">{sub}</p>}
+  </div>
+);
 
-  const filterCaseDeath = [
-    { label: "Cases", value: "cases" },
-    { label: "Deaths", value: "deaths" },
-  ];
+const Segmented: FunctionComponent<{
+  options: { label: string; value: string }[];
+  value: string;
+  onChange: (v: string) => void;
+}> = ({ options, value, onChange }) => (
+  <div className="border-outline dark:border-washed-dark inline-flex rounded-full border p-0.5 text-sm">
+    {options.map(o => (
+      <button
+        key={o.value}
+        onClick={() => onChange(o.value)}
+        className={`rounded-full px-3 py-1 transition ${
+          o.value === value
+            ? "bg-black text-white dark:bg-white dark:text-black"
+            : "text-dim hover:text-black dark:hover:text-white"
+        }`}
+      >
+        {o.label}
+      </button>
+    ))}
+  </div>
+);
 
-  const sixMonths = Math.ceil(
-    Math.abs(
-      DateTime.fromSeconds(timeseries.data.daily.x[timeseries.data.daily.x.length - 1] / 1000)
-        .minus({ months: 6 })
-        .startOf("month")
-        .diff(
-          DateTime.fromSeconds(timeseries.data.daily.x[timeseries.data.daily.x.length - 1] / 1000),
-          ["days"]
-        ).days
-    )
+/** Ranked rows with a bar for the first number column. */
+const Ranked: FunctionComponent<{
+  head: string[];
+  rows: { name: ReactNode; key: string; values: (number | string)[] }[];
+  color: string;
+}> = ({ head, rows, color }) => {
+  const max = Math.max(...rows.map(r => Number(r.values[0]) || 0), 1);
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[480px] text-sm">
+        <thead>
+          <tr className="text-dim border-outline dark:border-washed-dark border-b text-left text-xs">
+            {head.map((h, i) => (
+              <th
+                key={h}
+                className={`py-2 font-medium ${i > 0 ? "pl-4 text-right" : ""} ${i === 1 ? "w-2/5" : ""}`}
+              >
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(r => (
+            <tr key={r.key} className="border-outline/60 dark:border-washed-dark/60 border-b">
+              <td className="py-2 font-medium">{r.name}</td>
+              {r.values.map((v, i) => (
+                <td key={i} className="py-2 pl-4 text-right tabular-nums">
+                  {i === 0 ? (
+                    <div className="flex items-center justify-end gap-3">
+                      <div className="bg-washed dark:bg-washed-dark hidden h-2 flex-1 overflow-hidden rounded-full sm:block">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${(100 * (Number(v) || 0)) / max}%`,
+                            backgroundColor: color,
+                          }}
+                        />
+                      </div>
+                      <span className="w-20">
+                        {typeof v === "number" ? numFormat(v, "standard") : v}
+                      </span>
+                    </div>
+                  ) : typeof v === "number" ? (
+                    numFormat(v, "standard")
+                  ) : (
+                    v
+                  )}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
+};
+
+const COVID19Dashboard: FunctionComponent<COVID19Props> = ({
+  last_updated,
+  params,
+  pending,
+  cases,
+  vax,
+}) => {
+  const { t, i18n } = useTranslation(["dashboard-covid", "common"]);
+  const state = CountryAndStates[params.state];
+  const day = (d: string) => toDate(d, "d MMM yyyy", i18n.language);
+  const n = (v: number | null | undefined) =>
+    v === null || v === undefined ? "–" : numFormat(v, "standard");
+  const last = (xs: number[]) => xs.length - 1;
+  const since = (xs: number[], days: number) => Math.max(0, xs.length - 1 - days);
 
   const { data, setData } = useData({
-    show_indicator: {
-      label: t(`opt_${filterCaseDeath[0].value}`),
-      value: filterCaseDeath[0].value,
-    },
-    filter_death: 0,
-    filter_state: 0,
-    filter_cases: 0,
-    minmax: [timeseries.data.daily.x.length - sixMonths, timeseries.data.daily.x.length - 1],
-    period: "auto",
-    periodly: "daily_7d",
-    tab_index: 0,
+    cases_minmax: [since(cases.timeseries.x, 730), last(cases.timeseries.x)],
+    vax_minmax: [0, last(vax.timeseries.x)],
+    vax_view: "daily",
   });
-
-  const config: { [key: string]: TimeseriesOption } = {
-    0: {
-      period: "auto",
-      periodly: "daily_7d",
-    },
-    1: {
-      period: "auto",
-      periodly: "daily",
-    },
-    2: {
-      period: "month",
-      periodly: "monthly",
-    },
-    3: {
-      period: "year",
-      periodly: "yearly",
-    },
-  };
-
-  const { coordinate } = useSlice(timeseries.data[data.periodly], data.minmax);
-
-  const BarTabsMenu = [
-    {
-      name: t("tab_table2"),
-      title: t("tab_table2") + " per 100K",
-      data: snapshot_bar.data.deaths,
-    },
-    {
-      name: "Vent.",
-      title: t("utilisation_of", { param: "Vent." }).concat(" (%)"),
-      data: snapshot_bar.data.util_vent,
-      unit: "%",
-    },
-    {
-      name: "ICU",
-      title: t("utilisation_of", { param: "ICU" }).concat(" (%)"),
-      data: snapshot_bar.data.util_icu,
-      unit: "%",
-    },
-    {
-      name: "Hosp.",
-      title: t("utilisation_of", { param: "Hosp." }).concat(" (%)"),
-      data: snapshot_bar.data.util_hosp,
-      unit: "%",
-    },
-    {
-      name: t("tab_table4"),
-      title: t("tab_table4") + " per 100K",
-      data: snapshot_bar.data.cases,
-    },
-  ];
-
-  const COVID_TABLE_SCHEMA = () => {
-    const subcolumn = {
-      state: {
-        header: "",
-        id: "state",
-        accessorKey: "state",
-        enableSorting: false,
-        cell: (item: any) => {
-          const state = item.getValue() as string;
-          return (
-            <div className="flex items-center gap-2 w-36">
-              <Image
-                src={`/static/images/states/${state}.jpeg`}
-                width={20}
-                height={12}
-                alt={CountryAndStates[state]}
-              />
-              <span>{CountryAndStates[state]}</span>
-            </div>
-          );
-        },
-      },
-      deaths: [
-        {
-          id: "deaths.deaths",
-          header: t("table_death"),
-          subheader: t("past14d"),
-          accessorKey: "deaths.deaths",
-        },
-        {
-          id: "deaths.deaths_100k",
-          header: "Per 100K",
-          subheader: t("past14d"),
-          accessorKey: "deaths.deaths_100k",
-          cell: ({ getValue }) => (getValue() ? `${numFormat(getValue(), "standard", 1)}%` : "-"),
-        },
-        {
-          id: "deaths.deaths_trend",
-          header: t("table_death_trend"),
-          subheader: t("past14d"),
-          accessorKey: "deaths.deaths_trend",
-          cell: ({ getValue }) =>
-            getValue() === "None" ? "-" : `${numFormat(getValue(), "standard", 1)}%`,
-          relative: true,
-          inverse: true,
-        },
-      ],
-      admitted: [
-        {
-          id: "admitted.admitted",
-          header: t("table_admission"),
-          subheader: t("past14d"),
-          accessorKey: "admitted.admitted",
-        },
-        {
-          id: "admitted.util_hosp",
-          header: t("table_admission_util"),
-          accessorKey: "admitted.util_hosp",
-          cell: ({ getValue }) => (getValue() ? `${numFormat(getValue(), "standard", 1)}%` : "-"),
-        },
-        {
-          id: "admitted.admitted_trend",
-          header: t("table_admission_trend"),
-          subheader: t("past14d"),
-          accessorKey: "admitted.admitted_trend",
-          cell: ({ getValue }) =>
-            getValue() === "None" ? "-" : `${numFormat(getValue(), "standard", 1)}%`,
-          relative: true,
-          inverse: true,
-        },
-      ],
-      cases: [
-        {
-          id: "cases.cases",
-          header: t("table_cases"),
-          subheader: t("past14d"),
-          accessorKey: "cases.cases",
-        },
-        {
-          id: "cases.cases_100k",
-          header: "Per 100K",
-          subheader: t("past14d"),
-          accessorKey: "cases.cases_100k",
-          cell: ({ getValue }) => (getValue() ? `${numFormat(getValue(), "standard", 1)}` : "-"),
-        },
-        {
-          id: "cases.cases_posrate",
-          header: t("table_cases_posrate"),
-          accessorKey: "cases.cases_posrate",
-          cell: ({ getValue }) => (getValue() ? `${numFormat(getValue(), "standard", 1)}%` : "-"),
-        },
-        {
-          id: "cases.cases_trend",
-          header: t("table_cases_trend"),
-          subheader: t("past14d"),
-          accessorKey: "cases.cases_trend",
-          cell: ({ getValue }) =>
-            getValue() === "None" ? "-" : `${numFormat(getValue(), "standard", 1)}%`,
-          relative: true,
-          inverse: true,
-        },
-      ],
-    };
-
-    return [
-      {
-        name: t("tab_table1"),
-        config: [
-          subcolumn.state,
-          {
-            id: "deaths",
-            columns: subcolumn.deaths,
-          },
-          {
-            id: "admitted",
-            columns: subcolumn.admitted,
-          },
-          {
-            id: "cases",
-            columns: subcolumn.cases,
-          },
-        ],
-      },
-      {
-        name: t("tab_table2"),
-        config: [
-          subcolumn.state,
-          {
-            id: "deaths",
-            columns: subcolumn.deaths,
-          },
-        ],
-      },
-      {
-        name: "Hosp.",
-        config: [
-          subcolumn.state,
-          {
-            id: "admitted",
-            columns: subcolumn.admitted,
-          },
-        ],
-      },
-      {
-        name: t("tab_table4"),
-        config: [
-          subcolumn.state,
-          {
-            id: "cases",
-            columns: subcolumn.cases,
-          },
-        ],
-      },
-    ];
-  };
+  const [c0, c1] = data.cases_minmax;
+  const [v0, v1] = data.vax_minmax;
+  const cumulative = data.vax_view === "cumul";
+  const national = params.state === "mys";
+  const coverageMax = Math.max(...COVERAGE.map(k => vax.coverage[k].total), 1);
+  const stateLink = (code: string, name: string) => (
+    <Link href={`${routes.COVID_19}/${code}`} className="hover:underline">
+      {name}
+    </Link>
+  );
 
   return (
     <>
@@ -370,483 +217,320 @@ const COVID19: FunctionComponent<COVID19Props> = ({
         category={[t("common:categories.healthcare"), "text-danger"]}
         header={[t("header")]}
         description={[t("description")]}
-        action={<StateDropdown url={routes.COVID_19} currentState={currentState} />}
+        action={<StateDropdown url={routes.COVID_19} currentState={params.state} />}
         last_updated={last_updated}
-        next_update={next_update}
         agencyBadge={<AgencyBadge agency="moh" />}
       />
 
       <Container className="min-h-screen">
-        {/* What does the latest data show? */}
-        
-        {/*
-        <Section
-          title={t("diagram_header", { state: CountryAndStates[currentState] })}
-          date={snapshot_graphic.data_as_of}
-        >
-          <div className="grid grid-cols-1 gap-12 pb-6 lg:grid-cols-2 xl:grid-cols-5">
-            <div className="col-span-1 xl:col-span-3">
-              <Stages
-                title={t("diagram_subheader", {
-                  state: CountryAndStates[currentState],
-                })}
-                className="h-full pt-4"
-                data={{
-                  header: {
-                    name: t("diagram_title"),
-                    value: snapshot_graphic.data.cases_active,
-                    delta: snapshot_graphic.data.cases_active_annot,
-                    inverse: true,
-                  },
-                  col_1: [
-                    {
-                      name: t("col1_title1"),
-                      value: snapshot_graphic.data.cases_local,
-                      delta: snapshot_graphic.data.cases_local_annot,
-                      inverse: true,
-                      precision: 0,
-                      icon: (
-                        <Image
-                          src="/static/images/stages/virus.svg"
-                          height={32}
-                          width={32}
-                          alt="Local Cases"
-                        />
-                      ),
-                    },
-                    {
-                      name: t("col1_title2"),
-                      value: snapshot_graphic.data.cases_import,
-                      delta: snapshot_graphic.data.cases_import_annot,
-                      inverse: true,
-                      precision: 0,
-                    },
-                  ],
-                  col_2: [
-                    {
-                      name: t("col2_title1"),
-                      value: snapshot_graphic.data.home,
-                      delta: snapshot_graphic.data.home_annot,
-                      unit: "%",
-                      icon: (
-                        <Image
-                          src="/static/images/stages/home-quarantine.svg"
-                          height={32}
-                          width={32}
-                          alt="Home Quarantine"
-                        />
-                      ),
-                    },
-                    {
-                      name: t("col2_title2"),
-                      value: snapshot_graphic.data.pkrc,
-                      delta: snapshot_graphic.data.pkrc_annot,
-                      unit: "%",
-                      icon: (
-                        <Image
-                          src="/static/images/stages/pkrc.svg"
-                          height={32}
-                          width={32}
-                          alt="PKRC"
-                        />
-                      ),
-                    },
-                    {
-                      name: t("col2_title3"),
-                      value: snapshot_graphic.data.hosp,
-                      delta: snapshot_graphic.data.hosp_annot,
-                      unit: "%",
-                      icon: (
-                        <Image
-                          src="/static/images/stages/hospitalised.svg"
-                          height={32}
-                          width={32}
-                          alt="Hospitalised"
-                        />
-                      ),
-                    },
-                    {
-                      name: t("col2_title4"),
-                      value: snapshot_graphic.data.icu,
-                      delta: snapshot_graphic.data.icu_annot,
-                      unit: "%",
-                      icon: (
-                        <Image
-                          src="/static/images/stages/icu-unventilated.svg"
-                          height={32}
-                          width={32}
-                          alt="ICU (Unventilated)"
-                        />
-                      ),
-                    },
-                    {
-                      name: t("col2_title5"),
-                      value: snapshot_graphic.data.vent,
-                      delta: snapshot_graphic.data.vent_annot,
-                      unit: "%",
-                      icon: (
-                        <Image
-                          src="/static/images/stages/icu-ventilated.svg"
-                          height={32}
-                          width={32}
-                          alt="ICU (Ventilated)"
-                        />
-                      ),
-                    },
-                  ],
-                  col_3: [
-                    {
-                      name: t("col3_title1"),
-                      value: snapshot_graphic.data.cases_recovered,
-                      delta: snapshot_graphic.data.cases_recovered_annot,
-                      precision: 0,
-                      icon: (
-                        <Image
-                          src="/static/images/stages/recovered.svg"
-                          height={32}
-                          width={32}
-                          alt="Recovered"
-                        />
-                      ),
-                    },
-                    {
-                      name: t("col3_title2"),
-                      value: snapshot_graphic.data.deaths,
-                      delta: snapshot_graphic.data.deaths_annot,
-                      precision: 0,
-                      inverse: true,
-                      icon: (
-                        <Image
-                          src="/static/images/stages/death.svg"
-                          height={32}
-                          width={32}
-                          alt="Deaths (Including BID)"
-                        />
-                      ),
-                    },
-                    {
-                      name: t("col3_title3"),
-                      value: snapshot_graphic.data.deaths_bid,
-                      delta: snapshot_graphic.data.deaths_bid_annot,
-                      precision: 0,
-                      inverse: true,
-                    },
-                  ],
-                }}
-              />
-            </div>
-            <div className="col-span-1 xl:col-span-2">
-              <Tabs
-                title={BarTabsMenu[data.filter_state].title}
-                className="w-full"
-                onChange={value => setData("filter_state", value)}
-              >
-                {BarTabsMenu.map(({ name, data, unit }, index) => {
-                  return (
-                    <Panel key={index} name={name}>
-                      <BarMeter
-                        className="block pt-4"
-                        data={data}
-                        layout="state-horizontal"
-                        relative
-                        sort="desc"
-                        unit={unit}
-                      />
-                    </Panel>
-                  );
-                })}
-              </Tabs>
-            </div>
+        {pending.length > 0 && (
+          <div className="mt-8 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
+            {t("pending")}
           </div>
-        </Section>
-        */}
+        )}
 
-        {/* How are COVID-19 key indicators trending */}
+        {/* Cases */}
         <Section
-          title={t("area_chart_header", {
-            state: CountryAndStates[currentState],
-          })}
-          date={timeseries.data_as_of}
-          menu={
-            <Tabs.List
-              options={[
-                t("common:time.daily_7d"),
-                t("common:time.daily"),
-                t("common:time.monthly"),
-                t("common:time.yearly"),
-              ]}
-              current={data.tab_index}
-              onChange={index => {
-                setData("tab_index", index);
-                setData("minmax", [0, timeseries.data[config[index].periodly].x.length - 1]);
-                setData("period", config[index].period);
-                setData("periodly", config[index].periodly);
-              }}
-            />
-          }
+          title={t("cases_header", { state })}
+          description={t("cases_desc")}
+          date={`${cases.data_as_of} 23:59`}
         >
+          <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <Stat
+              label={t("cases_latest")}
+              value={n(cases.stats.latest.value)}
+              sub={day(cases.stats.latest.date)}
+              color={CASES_COLOR}
+            />
+            <Stat
+              label={t("cases_d7")}
+              value={n(cases.stats.d7)}
+              sub={t("ending", { date: day(cases.data_as_of) })}
+            />
+            <Stat
+              label={t("cases_d28")}
+              value={n(cases.stats.d28)}
+              sub={
+                cases.stats.days_28 < 28
+                  ? t("days_reported", { count: cases.stats.days_28 })
+                  : undefined
+              }
+            />
+          </div>
+
           <SliderProvider>
             {play => (
               <>
-                <div className="grid grid-cols-1 gap-12 pb-6 lg:grid-cols-2 xl:grid-cols-3">
-                  
-                  <Timeseries
-                    className="h-[300px]"
-                    title={t("area_chart_title5")}
-                    enableAnimation={!play}
-                    stats={[
+                <Timeseries
+                  id="covid-cases"
+                  className="h-[350px]"
+                  title={t("cases_chart")}
+                  enableAnimation={!play}
+                  data={{
+                    labels: cases.timeseries.x.slice(c0, c1 + 1),
+                    datasets: [
                       {
-                        title: t("cases.annot1"),
-                        value: numFormat(statistics.data.cases.annot1, "standard"),
+                        type: "line",
+                        label: t("avg_7d"),
+                        data: cases.timeseries.line.slice(c0, c1 + 1),
+                        borderColor: CASES_COLOR,
+                        borderWidth: 1.5,
                       },
                       {
-                        title: t("cases.annot2"),
-                        value: numFormat(statistics.data.cases.annot2, "standard"),
+                        type: "bar",
+                        label: t("cases_daily"),
+                        data: cases.timeseries.cases.slice(c0, c1 + 1),
+                        backgroundColor: `${CASES_COLOR}40`,
                       },
-                    ]}
-                    data={{
-                      labels: coordinate.x,
-                      datasets: [
-                        {
-                          type: "line",
-                          label: t("area_chart5_tooltip2"),
-                          data: coordinate.cases,
-                          borderColor: AKSARA_COLOR.PRIMARY,
-                          borderWidth: 1.5,
-                          backgroundColor: AKSARA_COLOR.PRIMARY_H,
-                          fill: true,
-                        },
-                      ],
-                    }}
-                    enableGridX={false}
-                  />
-                  <Timeseries
-                    className="h-[300px]"
-                    title={t("area_chart_title6")}
-                    enableAnimation={!play}
-                    stats={[
-                      {
-                        title: t("tests.annot1"),
-                        value: numFormat(statistics.data.tests.annot1, "standard"),
-                      },
-                      {
-                        title: t("tests.annot2"),
-                        value: numFormat(statistics.data.tests.annot2, "standard").concat("%"),
-                      },
-                    ]}
-                    enableRightScale
-                    data={{
-                      labels: coordinate.x,
-                      datasets: [
-                        {
-                          type: "line",
-                          label: t("area_chart6_tooltip1"),
-                          borderColor: AKSARA_COLOR.BLACK,
-                          backgroundColor: AKSARA_COLOR.BLACK_H,
-                          data: coordinate.tests_tooltip,
-                          borderWidth: 1.5,
-                          yAxisID: "y1",
-                          spanGaps: true,
-                        },
-                        {
-                          type: "bar",
-                          label: t("area_chart6_tooltip2"),
-                          data: coordinate.tests_rtk,
-                          backgroundColor: "#447BF4",
-                          stack: "same",
-                        },
-                        {
-                          type: "bar",
-                          label: t("area_chart6_tooltip3"),
-                          data: coordinate.tests_pcr,
-                          backgroundColor: "#A8C3FF",
-                          stack: "same",
-                        },
-                      ],
-                    }}
-                    enableGridX={false}
-                  />
-                  <Timeseries
-                    className="h-[300px]"
-                    title={t("area_chart_title4")}
-                    enableAnimation={!play}
-                    stats={[
-                      {
-                        title: t("admitted.annot1"),
-                        value: numFormat(statistics.data.admitted.annot1, "standard"),
-                      },
-                      {
-                        title: t("admitted.annot2"),
-                        value: numFormat(statistics.data.admitted.annot2, "standard").concat("%"),
-                      },
-                    ]}
-                    data={{
-                      labels: coordinate.x,
-                      datasets: [
-                        {
-                          type: "line",
-                          label: t("area_chart4_tooltip2"),
-                          data: coordinate.admitted,
-                          borderColor: AKSARA_COLOR.PRIMARY,
-                          borderWidth: 1.5,
-                          backgroundColor: AKSARA_COLOR.PRIMARY_H,
-                          fill: true,
-                        },
-                      ],
-                    }}
-                    enableGridX={false}
-                  />
-                  <Timeseries
-                    className="h-[300px]"
-                    title={t("area_chart_title3")}
-                    enableAnimation={!play}
-                    stats={[
-                      {
-                        title: t("icu.annot1"),
-                        value: numFormat(statistics.data.icu.annot1, "standard"),
-                      },
-                      {
-                        title: t("icu.annot2"),
-                        value: numFormat(statistics.data.icu.annot2, "standard").concat("%"),
-                      },
-                    ]}
-                    data={{
-                      labels: coordinate.x,
-                      datasets: [
-                        {
-                          type: "line",
-                          label: t("area_chart3_tooltip2"),
-                          data: coordinate.icu,
-                          borderColor: AKSARA_COLOR.PRIMARY,
-                          borderWidth: 1.5,
-                          backgroundColor: AKSARA_COLOR.PRIMARY_H,
-                          fill: true,
-                        },
-                      ],
-                    }}
-                    enableGridX={false}
-                  />
-                  <Timeseries
-                    className="h-[300px]"
-                    title={t("area_chart_title2")}
-                    enableAnimation={!play}
-                    stats={[
-                      {
-                        title: t("vent.annot1"),
-                        value: numFormat(statistics.data.vent.annot1, "standard"),
-                      },
-                      {
-                        title: t("vent.annot2"),
-                        value: numFormat(statistics.data.vent.annot2, "standard").concat("%"),
-                      },
-                    ]}
-                    data={{
-                      labels: coordinate.x,
-                      datasets: [
-                        {
-                          type: "line",
-                          label: t("area_chart2_tooltip2"),
-                          data: coordinate.vent,
-                          borderColor: AKSARA_COLOR.PRIMARY,
-                          borderWidth: 1.5,
-                          backgroundColor: AKSARA_COLOR.PRIMARY_H,
-                          fill: true,
-                        },
-                      ],
-                    }}
-                    enableGridX={false}
-                  />          
-                  <Timeseries
-                    className="h-[300px]"
-                    title={t("area_chart_title1")}
-                    enableAnimation={!play}
-                    stats={[
-                      {
-                        title: t("deaths.annot1"),
-                        value: numFormat(statistics.data.deaths.annot1, "standard"),
-                      },
-                      {
-                        title: t("deaths.annot2"),
-                        value: numFormat(statistics.data.deaths.annot2, "standard"),
-                      },
-                    ]}
-                    data={{
-                      labels: coordinate.x,
-                      datasets: [
-                        {
-                          type: "line",
-                          label: t("total"),
-                          pointRadius: 0,
-                          data: coordinate.deaths_tooltip,
-                          borderColor: AKSARA_COLOR.BLACK,
-                          backgroundColor: AKSARA_COLOR.BLACK_H,
-                          borderWidth: 1.5,
-                        },
-                        {
-                          type: "bar",
-                          label: t("area_chart_tooltip2"),
-                          data: coordinate.deaths_inpatient,
-                          backgroundColor: "#447BF4",
-                          stack: "same",
-                        },
-                        {
-                          type: "bar",
-                          label: t("area_chart_tooltip3"),
-                          data: coordinate.deaths_brought_in,
-                          backgroundColor: "#A8C3FF",
-                          stack: "same",
-                        },
-                      ],
-                    }}
-                    enableGridX={false}
-                  />
-                </div>
-                <div>
-                  <Slider
-                    type="range"
-                    period={data.period}
-                    data={timeseries.data[data.periodly].x}
-                    value={data.minmax}
-                    onChange={e => setData("minmax", e)}
-                  />
-                  <span className="text-dim text-sm">{t("common:common.slider")}</span>
-                </div>
+                    ],
+                  }}
+                />
+                <Slider
+                  type="range"
+                  period="day"
+                  value={data.cases_minmax}
+                  data={cases.timeseries.x}
+                  onChange={(e: any) => setData("cases_minmax", e)}
+                />
               </>
             )}
           </SliderProvider>
-        </Section>
+          <p className="text-dim mt-6 text-xs">
+            {t("cases_source", { date: day(cases.official_until) })}
+            {cases.gaps.length > 0 &&
+              ` ${t("cases_gaps", { gaps: cases.gaps.map(g => `${day(g.from)} – ${day(g.to)}`).join("; ") })}`}
+          </p>
 
-        {/* How vaccinated against COVID-19 are we?
-        <Section title={t("table_header")} date={snapshot_table.data_as_of}>
-          <div>
-            <Tabs className="flex flex-wrap gap-2 pb-4" title={t("table_subheader")}>
-              {COVID_TABLE_SCHEMA().map((menu, index) => {
-                return (
-                  <Panel key={index} name={menu.name}>
-                    <Table
-                      className="text-sm text-right table-sticky-first"
-                      data={snapshot_table.data}
-                      enableRowPin={true}
-                      defaultRowPin={{
-                        top: ["0"],
-                      }}
-                      config={menu.config}
-                      freeze={["state"]}
-                      precision={{
-                        default: 1,
-                        columns: { "admitted.admitted": 0, "cases.cases": 0, "deaths.deaths": 0 },
-                      }}
-                    />
-                  </Panel>
-                );
-              })}
-            </Tabs>
+          <div className="mt-10">
+            {cases.areas.level === "state" ? (
+              <>
+                <p className="mb-3 text-sm font-medium">
+                  {t("cases_by_state", { date: day(cases.data_as_of) })}
+                </p>
+                <Ranked
+                  color={CASES_COLOR}
+                  head={[t("state"), t("last_28d"), t("last_7d"), t("per_100k")]}
+                  rows={cases.areas.rows.map(r => ({
+                    key: r.code,
+                    name: stateLink(r.code, r.name),
+                    values: [r.d28, r.d7, r.rate28.toFixed(1)],
+                  }))}
+                />
+              </>
+            ) : cases.areas.rows.length > 0 ? (
+              <>
+                <p className="mb-1 text-sm font-medium">{t("cases_by_district")}</p>
+                <p className="text-dim mb-3 text-xs">
+                  {t("cases_by_district_note", {
+                    from: day(cases.areas.week.from),
+                    to: day(cases.areas.week.to),
+                    since: day(cases.areas.since),
+                  })}
+                </p>
+                <Ranked
+                  color={CASES_COLOR}
+                  head={[t("district"), t("last_4w"), t("last_week"), t("since_2024")]}
+                  rows={cases.areas.rows.map(r => ({
+                    key: r.name,
+                    name: r.name === "Unknown" ? t("unknown") : r.name,
+                    values: [r.w4, r.w1, r.total],
+                  }))}
+                />
+              </>
+            ) : (
+              <p className="text-dim text-sm">{t("district_pending")}</p>
+            )}
           </div>
         </Section>
-        */}
+
+        {/* Vaccination */}
+        <Section
+          title={t("vax_header", { state })}
+          description={t("vax_desc", { date: day(vax.switch_date) })}
+          date={`${vax.data_as_of} 23:59`}
+          menu={
+            <Segmented
+              options={[
+                { label: t("view_daily"), value: "daily" },
+                { label: t("view_cumul"), value: "cumul" },
+              ]}
+              value={data.vax_view}
+              onChange={v => setData("vax_view", v)}
+            />
+          }
+        >
+          <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <Stat label={t("vax_total")} value={n(vax.stats.total)} color={VAX_COLOR} />
+            <Stat
+              label={t("vax_since", { date: day(vax.switch_date) })}
+              value={n(vax.stats.since_switch)}
+            />
+            <Stat
+              label={t("vax_d28")}
+              value={n(vax.stats.d28)}
+              sub={t("ending", { date: day(vax.data_as_of) })}
+            />
+          </div>
+
+          <SliderProvider>
+            {play => (
+              <>
+                <Timeseries
+                  key={data.vax_view}
+                  id="covid-vax"
+                  className="h-[350px]"
+                  title={t(cumulative ? "vax_chart_cumul" : "vax_chart_daily")}
+                  enableAnimation={!play}
+                  data={{
+                    labels: vax.timeseries.x.slice(v0, v1 + 1),
+                    datasets: cumulative
+                      ? [
+                          {
+                            type: "line",
+                            label: t("vax_cumul"),
+                            data: vax.timeseries.cumul.slice(v0, v1 + 1),
+                            borderColor: VAX_COLOR,
+                            backgroundColor: `${VAX_COLOR}1A`,
+                            borderWidth: 1.5,
+                            fill: true,
+                          },
+                        ]
+                      : [
+                          {
+                            type: "line",
+                            label: t("avg_7d"),
+                            data: vax.timeseries.line.slice(v0, v1 + 1),
+                            borderColor: VAX_COLOR,
+                            borderWidth: 1.5,
+                          },
+                          {
+                            type: "bar",
+                            label: t("vax_daily"),
+                            data: vax.timeseries.daily.slice(v0, v1 + 1),
+                            backgroundColor: `${VAX_COLOR}40`,
+                          },
+                        ],
+                  }}
+                />
+                <Slider
+                  type="range"
+                  period="day"
+                  value={data.vax_minmax}
+                  data={vax.timeseries.x}
+                  onChange={(e: any) => setData("vax_minmax", e)}
+                />
+              </>
+            )}
+          </SliderProvider>
+
+          <div className="mt-10 grid grid-cols-1 gap-10 lg:grid-cols-2">
+            <div>
+              <p className="mb-1 text-sm font-medium">
+                {t(national ? "coverage_title" : "coverage_title_state", { state })}
+              </p>
+              <p className="text-dim mb-4 text-xs">
+                {t(national ? "coverage_note" : "coverage_note_state", {
+                  date: day(vax.coverage.as_of),
+                })}
+              </p>
+              <div className="space-y-4">
+                {COVERAGE.map(k => {
+                  const { total, perc } = vax.coverage[k];
+                  return (
+                    <div key={k}>
+                      <div className="mb-1 flex items-baseline justify-between text-sm">
+                        <span>{t(`dose.${k}`)}</span>
+                        <span className="tabular-nums">
+                          {perc !== null && (
+                            <span className="font-semibold">{perc.toFixed(1)}% · </span>
+                          )}
+                          <span className={perc === null ? "font-semibold" : "text-dim"}>
+                            {n(total)}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="bg-washed dark:bg-washed-dark h-2.5 w-full overflow-hidden rounded-full">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${perc !== null ? Math.min(100, perc) : (100 * total) / coverageMax}%`,
+                            backgroundColor: VAX_COLOR,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div>
+              <p className="mb-3 text-sm font-medium">
+                {t(vax.areas.level === "state" ? "vax_by_state" : "vax_by_district")}
+              </p>
+              {vax.areas.level === "state" ? (
+                <Ranked
+                  color={VAX_COLOR}
+                  head={[
+                    t("state"),
+                    t("vax_cumul"),
+                    t("since_switch_col", { date: day(vax.switch_date) }),
+                    t("last_28d"),
+                  ]}
+                  rows={vax.areas.rows.map(r => ({
+                    key: r.code,
+                    name: stateLink(r.code, r.name),
+                    values: [r.cumul, r.since_switch, r.d28],
+                  }))}
+                />
+              ) : (
+                <Ranked
+                  color={VAX_COLOR}
+                  head={[
+                    t("district"),
+                    t("vax_cumul"),
+                    t("since_switch_col", { date: day(vax.switch_date) }),
+                    t("last_28d"),
+                  ]}
+                  rows={vax.areas.rows.map(r => ({
+                    key: r.name,
+                    name: r.name === "Unknown" ? t("unknown") : r.name,
+                    values: [r.cumul, r.since_switch, r.d28],
+                  }))}
+                />
+              )}
+            </div>
+          </div>
+        </Section>
+
+        {/* What is no longer collected */}
+        <Section title={t("archive_header")} description={t("archive_desc")}>
+          <ul className="grid grid-cols-1 gap-x-10 gap-y-2 text-sm md:grid-cols-2">
+            {ARCHIVED.map(a => (
+              <li
+                key={a.key}
+                className="border-outline/60 dark:border-washed-dark/60 flex justify-between border-b py-2"
+              >
+                <span>{t(`archived.${a.key}`)}</span>
+                <span className="text-dim tabular-nums">
+                  {t("final_data", { date: day(a.until) })}
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-4 text-sm">
+            <a
+              href={ARCHIVE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-primary hover:underline"
+            >
+              {t("archive_link")}
+            </a>
+          </p>
+        </Section>
       </Container>
     </>
   );
 };
 
-export default COVID19;
+export default COVID19Dashboard;

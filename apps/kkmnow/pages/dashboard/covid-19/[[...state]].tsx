@@ -10,20 +10,16 @@ import { InferGetStaticPropsType, GetStaticProps, GetStaticPaths } from "next";
 import { CountryAndStates, STATE_CODES } from "datagovmy-ui/constants";
 import { WindowProvider } from "datagovmy-ui/contexts/window";
 import { AnalyticsProvider } from "datagovmy-ui/contexts/analytics";
-import { sortMsiaFirst } from "datagovmy-ui/helpers";
 
 const COVID19: Page = ({
   meta,
   params,
   last_updated,
-  next_update,
-  snapshot_bar,
-  snapshot_graphic,
-  snapshot_table,
-  timeseries,
-  statistics,
+  pending,
+  cases,
+  vax,
 }: InferGetStaticPropsType<typeof getStaticProps>) => {
-  const { t } = useTranslation(["dashboard-covid-19", "common"]);
+  const { t } = useTranslation(["dashboard-covid", "common"]);
 
   return (
     <AnalyticsProvider meta={meta}>
@@ -35,12 +31,9 @@ const COVID19: Page = ({
       <COVID19Dashboard
         params={params}
         last_updated={last_updated}
-        next_update={next_update}
-        snapshot_bar={snapshot_bar}
-        snapshot_graphic={snapshot_graphic}
-        snapshot_table={snapshot_table}
-        timeseries={timeseries}
-        statistics={statistics}
+        pending={pending}
+        cases={cases}
+        vax={vax}
       />
     </AnalyticsProvider>
   );
@@ -72,7 +65,7 @@ export const getStaticPaths: GetStaticPaths = async () => {
 };
 
 export const getStaticProps: GetStaticProps = withi18n(
-  ["dashboard-covid-19", "common"],
+  ["dashboard-covid", "common"],
   async ({ params }) => {
     const curr_state_code = params.state ? String(params.state) : "mys";
 
@@ -83,9 +76,8 @@ export const getStaticProps: GetStaticProps = withi18n(
       };
     }
 
-    const { data } = await get(`/dashboards/covid-epid-${curr_state_code}.json`, {}, "api_s3");
-
-    data.snapshot_table.data = sortMsiaFirst(data.snapshot_table.data, "state");
+    // One payload per state: cases and vaccinations together (the two streams still collected).
+    const { data } = await get(`/dashboards/covid-${curr_state_code}.json`, {}, "api_s3");
 
     return {
       notFound: false,
@@ -98,13 +90,11 @@ export const getStaticProps: GetStaticProps = withi18n(
         },
         params: { state: curr_state_code },
         last_updated: data.data_last_updated,
-        next_update: data.data_next_update,
-        snapshot_bar: data.snapshot_bar,
-        snapshot_graphic: data.snapshot_graphic,
-        snapshot_table: data.snapshot_table,
-        timeseries: data.timeseries,
-        statistics: data.statistics,
+        pending: data.pending ?? [],
+        cases: data.cases,
+        vax: data.vax,
       },
+      revalidate: 60 * 60 * 24, // 1 day (in seconds)
     };
   }
 );

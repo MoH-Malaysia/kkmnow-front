@@ -34,7 +34,7 @@ const Home: Page = ({
   );
 };
 
-export const getStaticProps: GetStaticProps = withi18n(["kkmnow-home", "kkmnow-home-local", "dashboard-fiscal", "dashboard-sha-2011", ...(mohBudgetEnabled() ? ["dashboard-moh-budget"] : [])], async () => {
+export const getStaticProps: GetStaticProps = withi18n(["kkmnow-home", "kkmnow-home-local", "dashboard-covid", "dashboard-fiscal", "dashboard-sha-2011", ...(mohBudgetEnabled() ? ["dashboard-moh-budget"] : [])], async () => {
   const { data } = await get("/dashboard/", { dashboard: "kkmnow_homepage" });
   // The MOH budget card: one figure from the view-only fiscal payload (the payload stays server-side)
   let financing: { moh_budget: number; year: number } | null = null;
@@ -57,12 +57,7 @@ export const getStaticProps: GetStaticProps = withi18n(["kkmnow-home", "kkmnow-h
         name: "covid-19",
         agency: "moh",
         route: routes.COVID_19,
-      },
-      {
-        id: "dashboard-covid-vaccination",
-        name: "covid-vaccination",
-        agency: "moh",
-        route: routes.COVID_VACCINATION,
+        text: { name: "dashboard-covid:header", description: "dashboard-covid:card_description" },
       },
       {
         id: "dashboard-hospital-bed-utilisation",

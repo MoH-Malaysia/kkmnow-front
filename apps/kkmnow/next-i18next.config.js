@@ -6,8 +6,7 @@ const namespaces = [
   "division",
   "kkmnow-home",
   "dashboard-blood-donation",
-  "dashboard-covid-19",
-  "dashboard-covid-vaccination",
+  "dashboard-covid",
   "dashboard-hospital-bed-utilisation",
   "dashboard-organ-donation",
   "dashboard-peka-b40",
@@ -19,6 +18,7 @@ const namespaces = [
 
 // Namespaces not yet published to the i18n CDN; served from public/locales instead.
 const LOCAL_NAMESPACES = [
+  "dashboard-covid",
   "dashboard-fiscal",
   "dashboard-sha-2011",
   "dashboard-moh-budget",

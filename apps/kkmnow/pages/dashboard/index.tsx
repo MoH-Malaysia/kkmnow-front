@@ -36,6 +36,7 @@ const local = (namespace: string, route: string): HubEntry => ({
 export const getStaticProps: GetStaticProps = withi18n(
   [
     "dashboards",
+    "dashboard-covid",
     "dashboard-fiscal",
     "dashboard-sha-2011",
     // Only while switched on, so a hidden page's text isn't sent either
@@ -44,8 +45,7 @@ export const getStaticProps: GetStaticProps = withi18n(
   async () => {
     const entries: HubEntry[] = [
       cdn("blood-donation", routes.BLOOD_DONATION),
-      cdn("covid-19", routes.COVID_19),
-      cdn("covid-vaccination", routes.COVID_VACCINATION),
+      local("dashboard-covid", routes.COVID_19),
       local("dashboard-fiscal", routes.FISCAL),
       local("dashboard-sha-2011", routes.SHA_2011),
       // Listed only while the page is switched on (lib/moh-budget.ts)
