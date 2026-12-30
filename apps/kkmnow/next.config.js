@@ -39,6 +39,16 @@ const nextConfig = {
     });
     return config;
   },
+  async redirects() {
+    // The vaccination dashboard was merged into the COVID-19 dashboard (cases + vaccinations).
+    return [
+      {
+        source: "/dashboard/covid-vaccination/:state*",
+        destination: "/dashboard/covid-19/:state*",
+        permanent: false,
+      },
+    ];
+  },
   async rewrites() {
     return [
       {
