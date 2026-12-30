@@ -31,6 +31,12 @@ const ARCHIVE_URL = "https://github.com/MoH-Malaysia/covid19-public";
 /** The map spells one district differently from the data. */
 const MAP_NAME: Record<string, string> = { "Larut Dan Matang": "Larut dan Matang" };
 
+/** Running total; a day, week or month without data adds nothing. */
+const running = (xs: (number | null)[]) => {
+  let sum = 0;
+  return xs.map(v => (sum += v ?? 0));
+};
+
 type DayValue = { date: string; value: number | null };
 type Range = { from: string; to: string };
 /** perc is null below national level: doses are counted where they were given, not where people live */
@@ -202,18 +208,19 @@ const COVID19Dashboard: FunctionComponent<COVID19Props> = ({
     v === null || v === undefined ? "–" : numFormat(v, "standard");
   const rate = (v: number | null) => (v === null ? "–" : v.toFixed(1));
   const last = (xs: number[]) => Math.max(0, xs.length - 1);
-  const since = (xs: number[], days: number) => Math.max(0, xs.length - 1 - days);
 
   const { data, setData } = useData({
     district: null,
     cases_level: "state",
     vax_level: "state",
-    cases_minmax: [since(cases.timeseries.x, 730), last(cases.timeseries.x)],
+    cases_minmax: [0, last(cases.timeseries.x)],
     cases_weekly_minmax: [0, last(cases.areas.weekly.x)],
     vax_minmax: [0, last(vax.timeseries.x)],
     vax_monthly_minmax: [0, last(vax.areas.monthly.x)],
+    cases_view: "daily",
     vax_view: "daily",
   });
+  const casesCumulative = data.cases_view === "cumul";
   const cumulative = data.vax_view === "cumul";
 
   // The district in view, if one is picked. Both sections follow it.
@@ -258,10 +265,20 @@ const COVID19Dashboard: FunctionComponent<COVID19Props> = ({
   const weekly = cDistrict?.key ? cases.areas.weekly.series[cDistrict.key] : undefined;
   const gaps = weekly ? cases.areas.weekly.gaps ?? [] : cases.gaps;
   const monthly = vDistrict?.key ? vax.areas.monthly.series[vDistrict.key] : undefined;
-  const monthlyCumul = useMemo(() => {
-    let sum = 0;
-    return (monthly ?? []).map(v => (sum += v ?? 0));
-  }, [monthly]);
+  const monthlyCumul = useMemo(() => running(monthly ?? []), [monthly]);
+  const weeklyCumul = useMemo(() => running(weekly ?? []), [weekly]);
+  const casesCumul = useMemo(() => running(cases.timeseries.cases), [cases.timeseries.cases]);
+  /** The same two views on both charts: per period, or the running total. */
+  const viewSwitch = (key: "cases_view" | "vax_view", period: string) => (
+    <Segmented
+      options={[
+        { label: t(period), value: "daily" },
+        { label: t("view_cumul"), value: "cumul" },
+      ]}
+      value={data[key]}
+      onChange={v => setData(key, v)}
+    />
+  );
 
   // Breakdown tables: states only exist on the Malaysia page.
   const casesLevel: Level = national ? data.cases_level : "district";
@@ -342,7 +359,12 @@ const COVID19Dashboard: FunctionComponent<COVID19Props> = ({
               since: day(cases.areas.since),
             })}
             date={`${cases.data_as_of} 23:59`}
-            menu={districtPicker}
+            menu={
+              <>
+                {districtPicker}
+                {viewSwitch("cases_view", cDistrict ? "view_weekly" : "view_daily")}
+              </>
+            }
           >
             {cDistrict ? (
               <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -390,22 +412,34 @@ const COVID19Dashboard: FunctionComponent<COVID19Props> = ({
                 weekly ? (
                   <>
                     <Timeseries
-                      key={cDistrict?.key}
+                      key={`${cDistrict?.key}-${data.cases_view}`}
                       id="covid-cases-weekly"
                       className="h-[350px]"
-                      title={t("cases_chart_weekly")}
+                      title={t(casesCumulative ? "cases_chart_cumul" : "cases_chart_weekly")}
                       enableAnimation={!play}
                       tooltipFormat="dd MMM yyyy"
                       data={{
                         labels: cases.areas.weekly.x.slice(w0, w1 + 1),
-                        datasets: [
-                          {
-                            type: "bar",
-                            label: t("cases_week"),
-                            data: weekly.slice(w0, w1 + 1),
-                            backgroundColor: `${CASES_COLOR}B3`,
-                          },
-                        ],
+                        datasets: casesCumulative
+                          ? [
+                              {
+                                type: "line",
+                                label: t("cases_cumul"),
+                                data: weeklyCumul.slice(w0, w1 + 1),
+                                borderColor: CASES_COLOR,
+                                backgroundColor: `${CASES_COLOR}1A`,
+                                borderWidth: 1.5,
+                                fill: true,
+                              },
+                            ]
+                          : [
+                              {
+                                type: "bar",
+                                label: t("cases_week"),
+                                data: weekly.slice(w0, w1 + 1),
+                                backgroundColor: `${CASES_COLOR}B3`,
+                              },
+                            ],
                       }}
                     />
                     <Slider
@@ -419,27 +453,40 @@ const COVID19Dashboard: FunctionComponent<COVID19Props> = ({
                 ) : (
                   <>
                     <Timeseries
+                      key={data.cases_view}
                       id="covid-cases"
                       className="h-[350px]"
-                      title={t("cases_chart")}
+                      title={t(casesCumulative ? "cases_chart_cumul" : "cases_chart")}
                       enableAnimation={!play}
                       data={{
                         labels: cases.timeseries.x.slice(c0, c1 + 1),
-                        datasets: [
-                          {
-                            type: "line",
-                            label: t("avg_7d"),
-                            data: cases.timeseries.line.slice(c0, c1 + 1),
-                            borderColor: CASES_COLOR,
-                            borderWidth: 1.5,
-                          },
-                          {
-                            type: "bar",
-                            label: t("cases_daily"),
-                            data: cases.timeseries.cases.slice(c0, c1 + 1),
-                            backgroundColor: `${CASES_COLOR}40`,
-                          },
-                        ],
+                        datasets: casesCumulative
+                          ? [
+                              {
+                                type: "line",
+                                label: t("cases_cumul"),
+                                data: casesCumul.slice(c0, c1 + 1),
+                                borderColor: CASES_COLOR,
+                                backgroundColor: `${CASES_COLOR}1A`,
+                                borderWidth: 1.5,
+                                fill: true,
+                              },
+                            ]
+                          : [
+                              {
+                                type: "line",
+                                label: t("avg_7d"),
+                                data: cases.timeseries.line.slice(c0, c1 + 1),
+                                borderColor: CASES_COLOR,
+                                borderWidth: 1.5,
+                              },
+                              {
+                                type: "bar",
+                                label: t("cases_daily"),
+                                data: cases.timeseries.cases.slice(c0, c1 + 1),
+                                backgroundColor: `${CASES_COLOR}40`,
+                              },
+                            ],
                       }}
                     />
                     <Slider
@@ -522,14 +569,7 @@ const COVID19Dashboard: FunctionComponent<COVID19Props> = ({
             menu={
               <>
                 {districtPicker}
-                <Segmented
-                  options={[
-                    { label: t(vDistrict ? "view_monthly" : "view_daily"), value: "daily" },
-                    { label: t("view_cumul"), value: "cumul" },
-                  ]}
-                  value={data.vax_view}
-                  onChange={v => setData("vax_view", v)}
-                />
+                {viewSwitch("vax_view", vDistrict ? "view_monthly" : "view_daily")}
               </>
             }
           >
